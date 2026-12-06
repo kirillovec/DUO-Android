@@ -1,0 +1,74 @@
+name: Supabase Function CI
+
+on:
+  pull_request:
+    paths:
+      - "supabase/functions/**"
+      - "supabase/config.toml"
+      - "supabase/migrations/**"
+      - ".github/workflows/supabase-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "supabase/functions/**"
+      - "supabase/config.toml"
+      - "supabase/migrations/**"
+
+concurrency:
+  group: supabase-ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  edge-functions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Type-check account deletion function
+        run: deno check supabase/functions/delete-account/index.ts
+      - name: Smoke-test deployed account-deletion JWT gate
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        shell: bash
+        run: |
+          if [[ -z "$SUPABASE_URL" || -z "$SUPABASE_PUBLISHABLE_KEY" ]]; then
+            echo "Supabase secrets are not configured; skipping deployed endpoint smoke test."
+            exit 0
+          fi
+          status="$(curl --silent --show-error --max-time 20 --output /tmp/delete-account-response.json --write-out '%{http_code}' \
+            --request POST "${SUPABASE_URL%/}/functions/v1/delete-account" \
+            --header "apikey: $SUPABASE_PUBLISHABLE_KEY" \
+            --header "Content-Type: application/json" \
+            --data '{}')"
+          if [[ "$status" != "401" ]]; then
+            cat /tmp/delete-account-response.json
+            echo "Expected unauthenticated request to be rejected with HTTP 401; received $status."
+            exit 1
+          fi
+          echo "Deployed delete-account endpoint correctly rejected an unauthenticated request (HTTP 401)."
+      - name: Verify private database schema is not exposed through PostgREST
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+        shell: bash
+        run: |
+          if [[ -z "$SUPABASE_URL" || -z "$SUPABASE_PUBLISHABLE_KEY" ]]; then
+            echo "Supabase secrets are not configured; skipping API schema exposure check."
+            exit 0
+          fi
+          status="$(curl --silent --show-error --max-time 20 --output /tmp/private-schema-response.json --write-out '%{http_code}' \
+            "${SUPABASE_URL%/}/rest/v1/duo_pairs?select=id&limit=0" \
+            --header "apikey: $SUPABASE_PUBLISHABLE_KEY" \
+            --header "Accept-Profile: private")"
+          if [[ "$status" != "406" ]]; then
+            cat /tmp/private-schema-response.json
+            echo "Expected PostgREST to reject the non-exposed private schema (HTTP 406); received $status."
+            exit 1
+          fi
+          echo "PostgREST rejected the private schema as not exposed (HTTP 406)."

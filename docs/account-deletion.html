@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="index,follow">
+  <title>Удаление аккаунта — Анна / DUO</title>
+  <style>
+    :root{color-scheme:dark;font-family:system-ui,-apple-system,Segoe UI,sans-serif;background:#111018;color:#f5f2fa}
+    body{max-width:680px;margin:0 auto;padding:32px 20px;line-height:1.55}
+    main{background:#1b1824;border:1px solid #383044;border-radius:20px;padding:24px}
+    h1{line-height:1.2}label{display:block;margin:14px 0 6px}
+    input{box-sizing:border-box;width:100%;padding:12px;border-radius:10px;border:1px solid #665b76;background:#100e16;color:inherit}
+    button{margin-top:16px;padding:12px 18px;border:0;border-radius:12px;background:#a98bea;color:#171020;font-weight:700}
+    button:disabled{opacity:.5}#message{white-space:pre-wrap;margin-top:16px;color:#d4c2ff}
+    .warning{border-left:3px solid #d5a35b;padding-left:12px;color:#e9d8bd}
+    small{color:#aaa2b5}
+  </style>
+</head>
+<body>
+<main>
+  <h1>Удаление аккаунта Анна / DUO</h1>
+  <p>На этой странице можно запросить удаление аккаунта DUO без доступа к установленному приложению. Для подтверждения владения аккаунтом мы отправим одноразовую ссылку на вашу электронную почту.</p>
+  <p class="warning">Если в вашей паре остаётся второй участник, общие сообщения, фотографии и записи сохраняются для него, а сведения об авторстве удалённого аккаунта обезличиваются. Если вы последний участник, общее пространство и его содержимое удаляются.</p>
+
+  <form id="request-form">
+    <label for="email">Электронная почта аккаунта</label>
+    <input id="email" type="email" autocomplete="email" required maxlength="254">
+    <button id="send" type="submit">Отправить ссылку подтверждения</button>
+  </form>
+
+  <section id="confirm" hidden>
+    <p>Владение аккаунтом подтверждено. Нажмите кнопку ниже, чтобы безвозвратно удалить аккаунт и связанные с ним данные.</p>
+    <button id="delete" type="button">Удалить аккаунт</button>
+  </section>
+  <p id="message" role="status" aria-live="polite"></p>
+  <small>Если письмо не пришло, проверьте папку «Спам». Удаление выполняется только после подтверждения ссылки из письма.</small>
+</main>
+<script type="module">
+  import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.105.0/+esm";
+
+  // Replace these public client settings before publishing this page.
+  const SUPABASE_URL = "REPLACE_WITH_HTTPS_SUPABASE_PROJECT_URL";
+  const SUPABASE_ANON_KEY = "REPLACE_WITH_SUPABASE_PUBLISHABLE_KEY";
+  const configured = SUPABASE_URL.startsWith("https://") &&
+    !SUPABASE_URL.startsWith("https://REPLACE_") &&
+    !SUPABASE_ANON_KEY.startsWith("REPLACE_");
+  const form = document.querySelector("#request-form");
+  const send = document.querySelector("#send");
+  const confirmPanel = document.querySelector("#confirm");
+  const deleteButton = document.querySelector("#delete");
+  const message = document.querySelector("#message");
+
+  if (!configured) {
+    send.disabled = true;
+    message.textContent = "Страница ещё не настроена владельцем сервиса и пока не принимает запросы.";
+  } else {
+    const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
+      auth: { flowType: "pkce", detectSessionInUrl: true, persistSession: true }
+    });
+
+    const { data: sessionData } = await supabase.auth.getSession();
+    if (sessionData.session) {
+      form.hidden = true;
+      confirmPanel.hidden = false;
+      message.textContent = "Аккаунт подтверждён.";
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      send.disabled = true;
+      message.textContent = "Отправляем письмо…";
+      const email = document.querySelector("#email").value.trim();
+      const { error } = await supabase.auth.signInWithOtp({
+        email,
+        options: { emailRedirectTo: window.location.href, shouldCreateUser: false }
+      });
+      send.disabled = false;
+      message.textContent = error
+        ? "Не удалось отправить письмо. Проверьте адрес и повторите попытку."
+        : "Письмо отправлено. Перейдите по ссылке из письма на этом устройстве.";
+    });
+
+    deleteButton.addEventListener("click", async () => {
+      if (!window.confirm("Удалить аккаунт и связанные с ним данные без возможности восстановления?")) return;
+      deleteButton.disabled = true;
+      message.textContent = "Выполняется удаление…";
+      const { error } = await supabase.functions.invoke("delete-account", { body: {} });
+      if (error) {
+        deleteButton.disabled = false;
+        message.textContent = "Удаление не завершено. Повторите запрос или обратитесь в поддержку.";
+        return;
+      }
+      await supabase.auth.signOut();
+      confirmPanel.hidden = true;
+      message.textContent = "Аккаунт удалён.";
+    });
+  }
+</script>
+</body>
+</html>

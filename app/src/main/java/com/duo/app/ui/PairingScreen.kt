@@ -24,6 +24,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.duo.app.data.DuoAuthSession
+import com.duo.app.data.DuoOutboxDatabase
+import com.duo.app.DuoApplication
+import com.duo.app.data.DuoInputRules
+import com.duo.app.data.LocalStore
 import com.duo.app.data.SupabaseClient
 import kotlinx.coroutines.launch
 import com.google.zxing.BarcodeFormat
@@ -66,7 +70,7 @@ internal fun PairingScreen(store: LocalStore, onBack: () -> Unit) {
     }
 
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
+        Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing).verticalScroll(rememberScrollState()).padding(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         TextButton(onClick = onBack) { Text("← Назад") }
@@ -188,7 +192,7 @@ internal fun PairingScreen(store: LocalStore, onBack: () -> Unit) {
                     Text("Принять приглашение", style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(
                         value = inviteCode,
-                        onValueChange = { inviteCode = it.uppercase().filter { ch -> ch.isLetterOrDigit() }.take(10) },
+                        onValueChange = { inviteCode = DuoInputRules.sanitizeInviteCode(it) },
                         modifier = Modifier.fillMaxWidth(),
                         label = { Text("Код из 10 символов") },
                         singleLine = true
@@ -208,17 +212,19 @@ internal fun PairingScreen(store: LocalStore, onBack: () -> Unit) {
                                 } finally { loading = false }
                             }
                         },
-                        enabled = !loading && inviteCode.length == 10,
+                        enabled = !loading && DuoInputRules.isValidInviteCode(inviteCode),
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("Подключиться по коду") }
                     TextButton(onClick = {
                         scope.launch {
                             loading = true
                             try {
+                                val queued = DuoOutboxDatabase.get(DuoApplication.appContext).outbox().totalCount()
+                                if (queued > 0) {
+                                    status = "Выход временно недоступен: в защищённой очереди осталось $queued изменений. Подключитесь к интернету и дождитесь синхронизации, чтобы не потерять их."
+                                    return@launch
+                                }
                                 if (accessToken.isNotBlank()) SupabaseClient.signOut(accessToken)
-                            } catch (_: Exception) {
-                                // Local credentials are still cleared if the network is unavailable.
-                            } finally {
                                 store.writeText("supabase_access_token", "")
                                 store.writeText("supabase_refresh_token", "")
                                 store.writeText("supabase_user_id", "")
@@ -228,6 +234,9 @@ internal fun PairingScreen(store: LocalStore, onBack: () -> Unit) {
                                 createdCode = ""
                                 qrBitmap = null
                                 status = "Вы вышли из аккаунта."
+                            } catch (error: Exception) {
+                                status = error.message ?: "Не удалось безопасно выйти из аккаунта."
+                            } finally {
                                 loading = false
                             }
                         }
